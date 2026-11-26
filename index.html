@@ -1003,49 +1003,89 @@ function addToCart(dishId){
 
 function showAddonPicker(dish){
   const addonHtml=dish.addons.map((a,i)=>`
-    <label style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;cursor:pointer">
-      <span style="display:flex;align-items:center;gap:8px">
-        <input type="checkbox" class="addon-checkbox" data-idx="${i}" style="width:18px;height:18px">
-        <span style="font-size:14px">${escapeHtml(a.name)}</span>
-      </span>
-      <span style="color:var(--primary);font-weight:600">+${a.price}元</span>
-    </label>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:0">
+        <input type="checkbox" class="addon-checkbox" data-idx="${i}" data-price="${a.price}" style="width:18px;height:18px;flex-shrink:0">
+        <span style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)}</span>
+      </label>
+      <span style="color:var(--primary);font-weight:600;white-space:nowrap;flex-shrink:0">+${a.price}元/份</span>
+      <div class="qty-control addon-qty-ctrl" data-idx="${i}" style="display:none;flex-shrink:0">
+        <button class="qty-btn" onclick="addonQtyChange(${i},-1)">−</button>
+        <span class="qty-num addon-qty-num" data-idx="${i}">1</span>
+        <button class="qty-btn" onclick="addonQtyChange(${i},1)">+</button>
+      </div>
+    </div>
   `).join('');
-  
+
   $('#modalMask').innerHTML=`
     <div class="modal">
       <div class="modal-header">${escapeHtml(dish.name)} - 选择加料</div>
       <div class="modal-body">
-        <div style="font-size:13px;color:#999;margin-bottom:12px">基础价格 ${dish.price}元，勾选需要的加料：</div>
+        <div style="font-size:13px;color:#999;margin-bottom:12px">基础价格 ${dish.price}元，勾选需要的加料，勾选后可点 + 增加份数：</div>
         ${addonHtml}
       </div>
       <div class="modal-footer">
         <button class="btn btn-gray" style="flex:1" onclick="closeModal()">取消</button>
-        <button class="btn" style="flex:2" onclick="confirmAddToCart('${dish.id}')">加入购物车</button>
+        <button class="btn" id="addonConfirmBtn" data-base="${dish.price}" style="flex:2" onclick="confirmAddToCart('${dish.id}')">加入购物车 ¥${dish.price.toFixed(2)}</button>
       </div>
     </div>
   `;
   $('#modalMask').classList.add('show');
+  // 勾选后显示份数步进器
+  document.querySelectorAll('.addon-checkbox').forEach(cb=>{
+    cb.addEventListener('change',function(){
+      const ctrl=document.querySelector('.addon-qty-ctrl[data-idx="'+this.dataset.idx+'"]');
+      if(ctrl)ctrl.style.display=this.checked?'flex':'none';
+      updateAddonTotal();
+    });
+  });
+}
+
+// 实时计算加料合计（基础价 + 各加料单价×份数）
+function updateAddonTotal(){
+  const btn=$('#addonConfirmBtn');
+  if(!btn)return;
+  let total=parseFloat(btn.dataset.base||'0');
+  document.querySelectorAll('.addon-checkbox').forEach(cb=>{
+    if(cb.checked){
+      const numEl=document.querySelector('.addon-qty-num[data-idx="'+cb.dataset.idx+'"]');
+      const q=numEl?(parseInt(numEl.textContent)||1):1;
+      total+=parseFloat(cb.dataset.price||'0')*q;
+    }
+  });
+  btn.textContent='加入购物车 ¥'+total.toFixed(2);
+}
+
+// 调整加料份数
+function addonQtyChange(idx,delta){
+  const numEl=document.querySelector('.addon-qty-num[data-idx="'+idx+'"]');
+  if(!numEl)return;
+  let q=parseInt(numEl.textContent)||1;
+  q=Math.max(1,q+delta);
+  numEl.textContent=q;
+  updateAddonTotal();
 }
 
 function confirmAddToCart(dishId){
   const dish=state.dishes.find(d=>d.id===dishId);
   if(!dish)return;
-  // 获取选中的加料
+  // 获取选中的加料（含份数）
   const checkboxes=document.querySelectorAll('.addon-checkbox');
   const selectedAddons=[];
   checkboxes.forEach(cb=>{
     if(cb.checked){
       const idx=parseInt(cb.dataset.idx);
-      selectedAddons.push(dish.addons[idx]);
+      const numEl=document.querySelector('.addon-qty-num[data-idx="'+idx+'"]');
+      const qty=numEl?(parseInt(numEl.textContent)||1):1;
+      selectedAddons.push({...dish.addons[idx],qty:qty});
     }
   });
-  // 计算单价 = 基础价 + 加料价
-  const addonTotal=selectedAddons.reduce((s,a)=>s+a.price,0);
+  // 计算单价 = 基础价 + 加料价×份数
+  const addonTotal=selectedAddons.reduce((s,a)=>s+a.price*(a.qty||1),0);
   const unitPrice=dish.price+addonTotal;
-  
-  // 检查购物车中是否已有完全相同的组合（同菜品+同加料）
-  const addonKey=selectedAddons.map(a=>a.name).sort().join(',');
+
+  // 检查购物车中是否已有完全相同的组合（同菜品+同加料+同份数）
+  const addonKey=selectedAddons.map(a=>a.name+'x'+(a.qty||1)).sort().join(',');
   const existing=state.cart.items.find(i=>
     i.dishId===dishId && 
     i.addons &&
@@ -1118,7 +1158,7 @@ function renderCart(){
   $('#cartFooter').style.display='block';
 
   const html=items.map((i,idx)=>{
-    const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}(${a.price}元)`).join(' '):'';
+    const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}${a.qty>1?'×'+a.qty:''}(${a.price}元)`).join(' '):'';
     return `<div class="cart-item">
     <div class="cart-item-top">
       <span class="cart-item-name">${escapeHtml(i.name)}${addonText?` <span style="font-size:12px;color:#fa8c16">${addonText}</span>`:''}</span>
@@ -1180,7 +1220,7 @@ function renderOrders(){
   }
   const html=list.map(o=>{
     const itemsHtml=o.items.map(i=>{
-      const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}`).join('、'):'';
+      const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}${a.qty>1?'×'+a.qty:''}`).join('、'):'';
       return `<div class="order-dish-row">
       <span>${escapeHtml(i.name)}${addonText?` <span style="font-size:12px;color:#fa8c16">（${addonText}）</span>`:''} ×${i.qty}${i.note?` <span class="note">（${escapeHtml(i.note)}）</span>`:''}</span>
       <span>¥${(i.price*i.qty).toFixed(2)}</span>
@@ -1231,7 +1271,7 @@ function renderEditOrderModal(){
   const o=state.editingOrder;
   if(!o)return;
   const itemsHtml=o.items.map((i,idx)=>{
-    const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}(${a.price}元)`).join(' '):'';
+    const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}${a.qty>1?'×'+a.qty:''}(${a.price}元)`).join(' '):'';
     return `<div class="cart-item" style="border-bottom:1px solid var(--border)">
     <div class="cart-item-top">
       <span class="cart-item-name">${escapeHtml(i.name)}${addonText?` <span style="font-size:12px;color:#fa8c16">${addonText}</span>`:''}</span>
@@ -1361,7 +1401,7 @@ function renderCheckoutModal(){
       </div>
       <div class="card" style="background:#fafafa;margin-bottom:14px">
         ${order.items.map(i=>{
-          const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}`).join('、'):'';
+          const addonText=i.addons&&i.addons.length?i.addons.map(a=>`+${escapeHtml(a.name)}${a.qty>1?'×'+a.qty:''}`).join('、'):'';
           return `<div class="order-dish-row">
           <span>${escapeHtml(i.name)}${addonText?` <span style="font-size:12px;color:#fa8c16">（${addonText}）</span>`:''} ×${i.qty}${i.note?` <span class="note">（${escapeHtml(i.note)}）</span>`:''}</span>
           <span>¥${(i.price*i.qty).toFixed(2)}</span>
@@ -1532,6 +1572,10 @@ function buildReceipt(order){
     const amtStr='¥'+(i.price*i.qty).toFixed(2);
     const amtPad=Math.max(0,10-getDisplayWidth(amtStr));
     push(line+qtyStr+' '.repeat(amtPad)+amtStr+'\n');
+    if(i.addons&&i.addons.length){
+      const addonText='  +'+i.addons.map(a=>a.name+(a.qty>1?'x'+a.qty:'')).join(' ');
+      push(addonText+'\n');
+    }
     if(i.note)push('  备注: '+i.note+'\n');
   });
   push('——————————————\n');
@@ -2660,10 +2704,12 @@ function init(){
   // 下拉刷新
   setupPullRefresh();
 
-  // 注册 Service Worker
-  if('serviceWorker' in navigator){
-    navigator.serviceWorker.register('sw.js').catch(()=>{});
-  }
+  // 注册 Service Worker（沙箱/受限环境可能不支持，忽略即可）
+  try{
+    if('serviceWorker' in navigator){
+      navigator.serviceWorker.register('sw.js').catch(()=>{});
+    }
+  }catch(e){}
 
   // PWA 安装引导
   let deferredPrompt=null;
@@ -2735,15 +2781,17 @@ window.toggleCart=toggleCart;
 window.confirmAddToCart=confirmAddToCart;
 
 // ========== Service Worker 自动更新 ==========
-const APP_VERSION = '2.6';
-if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('sw.js?v='+APP_VERSION).then(function(reg){
-    // 每次打开都检查更新
-    reg.update();
-  }).catch(function(e){
-    console.log('SW注册失败:', e);
-  });
-}
+const APP_VERSION = '2.7';
+try{
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.register('sw.js?v='+APP_VERSION).then(function(reg){
+      // 每次打开都检查更新
+      reg.update();
+    }).catch(function(e){
+      console.log('SW注册失败:', e);
+    });
+  }
+}catch(e){}
 
 init();
 </script>

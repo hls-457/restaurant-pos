@@ -1,5 +1,5 @@
 // Service Worker - 自动更新缓存策略
-const CACHE_NAME = 'restaurant-pos-v2.6';
+const CACHE_NAME = 'restaurant-pos-v2.7';
 const APP_URL = './';
 
 // 安装时立即跳过等待
