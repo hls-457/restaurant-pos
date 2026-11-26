@@ -854,9 +854,36 @@ const CLOUD = {
   }
 };
 
+// ========== 首次打开自动载入店铺菜单 ==========
+// 判断本地是否仍是内置演示菜单（或为空）
+function isDemoMenu(dishes){
+  if(!Array.isArray(dishes)||!dishes.length)return true;
+  const demo=new Set(DEFAULT_DISHES.map(d=>d.name));
+  return dishes.every(d=>demo.has(d.name)) && !dishes.some(d=>d.addons&&d.addons.length);
+}
+
+// 本地没有真实菜单时，从站点根目录的 data.json 读取（未配置云端也能用）
+async function preloadSiteMenu(){
+  try{
+    if(!isDemoMenu(DB._get(DB._k.dishes,null)))return;   // 本地已有真实菜单，不动
+    const ctl=typeof AbortController!=='undefined'?new AbortController():null;
+    const timer=ctl?setTimeout(()=>ctl.abort(),5000):null;
+    const resp=await fetch('data.json?t='+Date.now(),{cache:'no-store',signal:ctl?ctl.signal:undefined});
+    if(timer)clearTimeout(timer);
+    if(!resp.ok)return;
+    const data=await resp.json();
+    if(!data||!Array.isArray(data.dishes)||!data.dishes.length)return;
+    DB.saveDishes(data.dishes);
+    if(Array.isArray(data.addons)&&data.addons.length)DB.saveAddons(data.addons);
+    if(data.config)DB.saveConfig(data.config);
+    console.log('已从 data.json 载入店铺菜单：'+data.dishes.length+' 个菜品');
+  }catch(e){
+    console.log('data.json 载入失败：'+e.message);
+  }
+}
+
 // ========== 状态 ==========
-const state={
-  dishes:[],
+const state={  dishes:[],
   orders:[],
   cart:{items:[],tableNumber:'',orderNote:''},
   currentCategory:'全部',
@@ -2781,7 +2808,7 @@ window.toggleCart=toggleCart;
 window.confirmAddToCart=confirmAddToCart;
 
 // ========== Service Worker 自动更新 ==========
-const APP_VERSION = '2.7';
+const APP_VERSION = '2.8';
 try{
   if('serviceWorker' in navigator){
     navigator.serviceWorker.register('sw.js?v='+APP_VERSION).then(function(reg){
@@ -2793,7 +2820,11 @@ try{
   }
 }catch(e){}
 
-init();
+// 启动：先确保菜单数据到位，再渲染首屏
+(async function boot(){
+  try{ await preloadSiteMenu(); }catch(e){}
+  init();
+})();
 </script>
 </body>
 </html>
