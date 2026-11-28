@@ -1008,6 +1008,23 @@ function renderDishes(){
   $('#dishGrid').innerHTML=html;
 }
 
+// ========== 加料选择（点单） ==========
+// 菜品实际可用加料 = 菜品自带加料 + 全局加料项合并（按名称去重，价格以全局管理为准）
+function getEffectiveAddons(dish){
+  const global=DB.getAddons();
+  const list=[];
+  const seen={};
+  (dish.addons||[]).forEach(a=>{
+    const g=global.find(x=>x.name===a.name);
+    list.push({name:a.name,price:g?g.price:a.price});
+    seen[a.name]=1;
+  });
+  global.forEach(a=>{
+    if(!seen[a.name])list.push({name:a.name,price:a.price});
+  });
+  return list;
+}
+
 function addToCart(dishId){
   const dish=state.dishes.find(d=>d.id===dishId);
   if(!dish)return;
@@ -1029,7 +1046,8 @@ function addToCart(dishId){
 }
 
 function showAddonPicker(dish){
-  const addonHtml=dish.addons.map((a,i)=>`
+  const addons=getEffectiveAddons(dish);
+  const addonHtml=addons.map((a,i)=>`
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:0">
         <input type="checkbox" class="addon-checkbox" data-idx="${i}" data-price="${a.price}" style="width:18px;height:18px;flex-shrink:0">
@@ -1097,6 +1115,7 @@ function confirmAddToCart(dishId){
   const dish=state.dishes.find(d=>d.id===dishId);
   if(!dish)return;
   // 获取选中的加料（含份数）
+  const addons=getEffectiveAddons(dish);
   const checkboxes=document.querySelectorAll('.addon-checkbox');
   const selectedAddons=[];
   checkboxes.forEach(cb=>{
@@ -1104,7 +1123,7 @@ function confirmAddToCart(dishId){
       const idx=parseInt(cb.dataset.idx);
       const numEl=document.querySelector('.addon-qty-num[data-idx="'+idx+'"]');
       const qty=numEl?(parseInt(numEl.textContent)||1):1;
-      selectedAddons.push({...dish.addons[idx],qty:qty});
+      selectedAddons.push({...addons[idx],qty:qty});
     }
   });
   // 计算单价 = 基础价 + 加料价×份数
@@ -2322,8 +2341,8 @@ function getDishSelectedAddons(){
 function showAddonMgmt(){
   const addons=DB.getAddons();
   const addonHtml=addons.map((a,i)=>`
-    <div class="mgmt-addon-row" draggable="true" data-idx="${i}" ondragstart="onAddonDragStart(event,${i})" ondragover="onAddonDragOver(event,${i})" ondragleave="onAddonDragLeave(event)" ondrop="onAddonDrop(event,${i})" ontouchstart="onAddonTouchStart(event,${i})" ontouchmove="onAddonTouchMove(event)" ontouchend="onAddonTouchEnd(event)" style="display:flex;gap:8px;margin-bottom:8px;align-items:center;padding:4px 6px;border:1px solid var(--border);border-radius:8px;transition:background .15s,opacity .15s">
-      <span class="drag-handle" style="cursor:grab;font-size:18px;color:#999;flex-shrink:0;padding:0 4px">⠿</span>
+    <div class="mgmt-addon-row" data-idx="${i}" style="display:flex;gap:6px;margin-bottom:8px;align-items:center;padding:4px 6px;border:1px solid var(--border);border-radius:8px">
+      <input type="number" class="form-input mgmt-addon-sort" value="${i+1}" min="1" title="排序号" style="flex:0 0 56px;text-align:center">
       <input type="text" class="form-input mgmt-addon-name" value="${escapeHtml(a.name)}" placeholder="加料名" style="flex:2">
       <input type="number" class="form-input mgmt-addon-price" value="${a.price}" placeholder="价格" step="0.01" min="0" style="flex:1">
       <button class="btn btn-sm btn-gray" onclick="this.parentElement.remove()" style="flex:0 0 auto;padding:8px 12px">✕</button>
@@ -2334,8 +2353,8 @@ function showAddonMgmt(){
       <div class="modal-header">🧂 加料项管理</div>
       <div class="modal-body">
         <p style="font-size:13px;color:#666;margin-bottom:8px">
-          长按 ⠿ 拖动可调整顺序，顺序会同步到点单页面<br>
-          <span style="color:#999">修改价格后，所有菜品的加料自动更新</span>
+          每行填一个<b>排序号</b>，保存后按数字从小到大排列（相同数字按当前行顺序）<br>
+          <span style="color:#999">新增/修改的加料会自动出现在点单的"选择加料"里；改价格后所有菜品同步更新</span>
         </p>
         <div style="margin-bottom:8px">
           <button class="btn btn-outline btn-sm" style="width:100%" onclick="addMgmtAddonRow()">➕ 添加加料项</button>
@@ -2351,96 +2370,16 @@ function showAddonMgmt(){
   $('#modalMask').classList.add('show');
 }
 
-// 加料拖拽排序
-let _dragAddonIdx=null;
-
-function onAddonDragStart(e,idx){
-  _dragAddonIdx=idx;
-  e.target.closest('.mgmt-addon-row').classList.add('dragging');
-  if(e.dataTransfer){e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',String(idx))}
-}
-
-function onAddonDragOver(e,idx){
-  e.preventDefault();
-  e.currentTarget.classList.add('drag-over');
-}
-
-function onAddonDragLeave(e){
-  e.currentTarget.classList.remove('drag-over');
-}
-
-function onAddonDrop(e,idx){
-  e.preventDefault();
-  e.currentTarget.classList.remove('drag-over');
-  if(_dragAddonIdx===null||_dragAddonIdx===idx)return;
-  const list=$('#mgmtAddonList');
-  const rows=Array.from(list.children);
-  const fromRow=rows[_dragAddonIdx];
-  const toRow=rows[idx];
-  if(_dragAddonIdx<idx){
-    list.insertBefore(fromRow,toRow.nextSibling);
-  }else{
-    list.insertBefore(fromRow,toRow);
-  }
-  _dragAddonIdx=null;
-  // 更新data-idx
-  Array.from(list.children).forEach((r,i)=>r.dataset.idx=i);
-}
-
-// 触摸拖拽（手机）
-let _addonTouchEl=null,_addonTouchY=0;
-
-function onAddonTouchStart(e,idx){
-  const touch=e.touches[0];
-  _addonTouchY=touch.clientY;
-  const rows=Array.from($('#mgmtAddonList').children);
-  _addonTouchEl=rows[idx];
-  _dragAddonIdx=idx;
-}
-
-function onAddonTouchMove(e){
-  if(_dragAddonIdx===null)return;
-  const touch=e.touches[0];
-  const y=touch.clientY;
-  const rows=Array.from($('#mgmtAddonList').children);
-  for(let i=0;i<rows.length;i++){
-    if(i===_dragAddonIdx)continue;
-    const rect=rows[i].getBoundingClientRect();
-    if(y>rect.top && y<rect.bottom){
-      if(_dragAddonIdx<i){
-        rows[i].parentNode.insertBefore(rows[_dragAddonIdx],rows[i].nextSibling);
-      }else{
-        rows[i].parentNode.insertBefore(rows[_dragAddonIdx],rows[i]);
-      }
-      _dragAddonIdx=i;
-      Array.from(rows[i].parentNode.children).forEach((r,j)=>r.dataset.idx=j);
-      break;
-    }
-  }
-}
-
-function onAddonTouchEnd(e){
-  _dragAddonIdx=null;
-  _addonTouchEl=null;
-}
-
 function addMgmtAddonRow(name,price){
   const list=$('#mgmtAddonList');
   const row=document.createElement('div');
   row.className='mgmt-addon-row';
-  row.setAttribute('draggable','true');
-  row.style.cssText='display:flex;gap:8px;margin-bottom:8px;align-items:center;padding:4px 6px;border:1px solid var(--border);border-radius:8px;transition:background .15s,opacity .15s';
-  const idx=list.children.length;
-  row.dataset.idx=idx;
-  row.setAttribute('ondragstart','onAddonDragStart(event,'+idx+')');
-  row.setAttribute('ondragover','onAddonDragOver(event,'+idx+')');
-  row.setAttribute('ondragleave','onAddonDragLeave(event)');
-  row.setAttribute('ondrop','onAddonDrop(event,'+idx+')');
-  row.setAttribute('ontouchstart','onAddonTouchStart(event,'+idx+')');
-  row.setAttribute('ontouchmove','onAddonTouchMove(event)');
-  row.setAttribute('ontouchend','onAddonTouchEnd(event)');
+  row.style.cssText='display:flex;gap:6px;margin-bottom:8px;align-items:center;padding:4px 6px;border:1px solid var(--border);border-radius:8px';
+  // 排序号默认接在最后
+  const sorts=Array.from(list.querySelectorAll('.mgmt-addon-sort')).map(s=>parseInt(s.value)||0);
+  const nextSort=(sorts.length?Math.max(...sorts):0)+1;
   row.innerHTML=`
-    <span class="drag-handle" style="cursor:grab;font-size:18px;color:#999;flex-shrink:0;padding:0 4px">⠿</span>
+    <input type="number" class="form-input mgmt-addon-sort" value="${nextSort}" min="1" title="排序号" style="flex:0 0 56px;text-align:center">
     <input type="text" class="form-input mgmt-addon-name" value="${name?escapeHtml(name):''}" placeholder="加料名" style="flex:2">
     <input type="number" class="form-input mgmt-addon-price" value="${price!==undefined?price:''}" placeholder="价格" step="0.01" min="0" style="flex:1">
     <button class="btn btn-sm btn-gray" onclick="this.parentElement.remove()" style="flex:0 0 auto;padding:8px 12px">✕</button>
@@ -2449,24 +2388,32 @@ function addMgmtAddonRow(name,price){
 }
 
 function saveMgmtAddons(){
-  const rows=$('#mgmtAddonList').children;
-  const addons=[];
-  for(let r of rows){
+  const rows=Array.from($('#mgmtAddonList').children);
+  let addons=[];
+  rows.forEach(r=>{
+    const sort=parseInt(r.querySelector('.mgmt-addon-sort').value);
     const name=r.querySelector('.mgmt-addon-name').value.trim();
     const price=parseFloat(r.querySelector('.mgmt-addon-price').value);
     if(name && !isNaN(price) && price>=0){
-      addons.push({name,price});
+      addons.push({sort:isNaN(sort)?9999:sort,name,price});
     }
-  }
+  });
+  // 按排序号从小到大（相同按当前行顺序，sort 是稳定排序）
+  addons.sort((a,b)=>a.sort-b.sort);
+  addons=addons.map(a=>({name:a.name,price:a.price}));
   DB.saveAddons(addons);
-  // 同步更新所有菜品：按全局顺序重新排列加料，并更新价格
+  // 同步所有菜品：已有加料的菜品按新顺序重排、更新价格，并把新增的加料补进去
   state.dishes.forEach(d=>{
     if(d.addons&&d.addons.length){
-      // 按全局addons的顺序重新排列菜品加料
-      d.addons=addons.filter(ga=>d.addons.some(da=>da.name===ga.name)).map(ga=>({name:ga.name,price:ga.price}));
+      const names=d.addons.map(a=>a.name);
+      d.addons=addons.filter(ga=>names.includes(ga.name)).map(ga=>({name:ga.name,price:ga.price}));
+      addons.forEach(ga=>{
+        if(!names.includes(ga.name))d.addons.push({name:ga.name,price:ga.price});
+      });
     }
   });
   DB.saveDishes(state.dishes);
+  renderDishes();
   renderMenuMgmt();
   closeModal();
   showToast('✅ 加料项已保存');
@@ -2796,19 +2743,12 @@ window.addAddonRow=addAddonRow;
 window.showAddonMgmt=showAddonMgmt;
 window.addMgmtAddonRow=addMgmtAddonRow;
 window.saveMgmtAddons=saveMgmtAddons;
-window.onAddonDragStart=onAddonDragStart;
-window.onAddonDragOver=onAddonDragOver;
-window.onAddonDragLeave=onAddonDragLeave;
-window.onAddonDrop=onAddonDrop;
-window.onAddonTouchStart=onAddonTouchStart;
-window.onAddonTouchMove=onAddonTouchMove;
-window.onAddonTouchEnd=onAddonTouchEnd;
 window.toggleAllAddons=toggleAllAddons;
 window.toggleCart=toggleCart;
 window.confirmAddToCart=confirmAddToCart;
 
 // ========== Service Worker 自动更新 ==========
-const APP_VERSION = '2.8';
+const APP_VERSION = '2.9';
 try{
   if('serviceWorker' in navigator){
     navigator.serviceWorker.register('sw.js?v='+APP_VERSION).then(function(reg){
